@@ -1,0 +1,33 @@
+{
+  "build": {
+    "arduino": { "memory_type": "qio_opi", "partitions": "partitions.csv" },
+    "core": "esp32",
+    "extra_flags": [
+      "-DARDUINO_NM_CYD_S31",
+      "-DARDUINO_RUNNING_CORE=1",
+      "-DARDUINO_EVENT_RUNNING_CORE=1",
+      "-DARDUINO_USB_MODE=1",
+      "-DARDUINO_USB_CDC_ON_BOOT=0",
+      "-DBOARD_HAS_PSRAM"
+    ],
+    "f_cpu": "320000000L",
+    "f_flash": "80000000L",
+    "flash_mode": "qio",
+    "psram_type": "opi",
+    "mcu": "esp32s31",
+    "variant": "nm_cyd_s31",
+    "variants_dir": "variants"
+  },
+  "frameworks": ["arduino"],
+  "name": "RockBase IoT NM-CYD-S31 (16 MB Flash, 16 MB OPI PSRAM)",
+  "upload": {
+    "flash_size": "16MB",
+    "maximum_ram_size": 327680,
+    "maximum_size": 3145728,
+    "protocol": "esptool",
+    "require_upload_port": true,
+    "speed": 460800
+  },
+  "vendor": "RockBase IoT",
+  "url": "https://github.com/RockBase-lab/NM-CYD-S31"
+}
