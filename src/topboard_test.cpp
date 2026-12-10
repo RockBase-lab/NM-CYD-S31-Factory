@@ -113,25 +113,42 @@ void start() {
 
 void onTap(int x, int y) {
     if (stage == Stage::Touch) {
-        Serial0.printf("[TOPBOARD FACTORY] Touch x=%d y=%d\n", x, y);
         for (int index = 0; index < 4; ++index) {
             const uint8_t mask = 1 << index;
-            if (!target(index).contains(x, y) || (corners & mask)) continue;
+            const Rect visual = target(index);
+            // Keep the visible target unchanged, but allow normal finger-placement error.
+            const int hitLeft = max(0, visual.left - 32);
+            const int hitTop = max(0, visual.top - 32);
+            const int hitRight = min(static_cast<int>(lcd.width()), visual.left + visual.width + 32);
+            const int hitBottom = min(static_cast<int>(lcd.height()), visual.top + visual.height + 32);
+            const Rect hit = {hitLeft, hitTop, hitRight - hitLeft, hitBottom - hitTop};
+            if (!hit.contains(x, y) || (corners & mask)) continue;
             corners |= mask;
+
+            // Submit the green target before serial logging or any stage-transition redraw.
+            const char number[] = {char('1' + index), 0};
+            const uint32_t drawStartedAt = micros();
+            button(visual, number, green);
+            topboard::flushRect(visual.left, visual.top, visual.width, visual.height);
+            const uint32_t localDrawUs = micros() - drawStartedAt;
+
             if (corners == allCorners) {
-                Serial0.println("[TOPBOARD FACTORY] TOUCH PASS");
                 stage = Stage::Colors;
+                draw();
+                Serial0.println("[TOPBOARD FACTORY] TOUCH PASS");
             }
-            draw();
+            Serial0.printf("[TOPBOARD FACTORY] Touch target=%d x=%d y=%d local=%lu us\n",
+                           index + 1, x, y, static_cast<unsigned long>(localDrawUs));
             return;
         }
+        Serial0.printf("[TOPBOARD FACTORY] Touch x=%d y=%d no target\n", x, y);
     } else if (stage == Stage::Colors) {
         const bool passed = action(1, 2).contains(x, y);
         if (passed || action(0, 2).contains(x, y)) {
             stage = passed ? Stage::Pass : Stage::ColorFail;
+            draw();
             Serial0.printf("[TOPBOARD FACTORY] COLOR %s / TOPBOARD %s\n",
                            passed ? "PASS" : "FAIL", passed ? "PASS" : "FAIL");
-            draw();
         }
     } else if (action(0, 1).contains(x, y)) {
         start();
@@ -167,5 +184,5 @@ void loop() {
         int16_t x, y;
         if (topboard::tap(x, y)) onTap(x, y);
     }
-    delay(12);
+    delay(1);
 }

@@ -2,6 +2,8 @@
 #include "camera.h"
 #include "checks.h"
 
+#include <atomic>
+
 #ifndef NM_FACTORY_USE_LCD
 #define NM_FACTORY_USE_LCD 0
 #endif
@@ -26,13 +28,13 @@ constexpr TestInfo tests[] = {
     {"Battery voltage", "Connect the charged fixture battery."},
     {"microSD / 4-bit", "Insert FAT32 card with NM_S31.TXT."},
 #if NM_FACTORY_USE_LCD
-    {"DVP camera", "Move a target. Check the preview for color and motion."},
+    {"DVP camera", "Move a target. Check the live preview for color and motion."},
 #else
     {"DVP camera", "Capturing three frames. Inspect the serial results."},
 #endif
     {"Board buttons", "Press and release P6, P7 and BOOT individually."},
-    {"Speaker / mic", "Listen for two tones, then the microphone recording."},
-    {"Buzzer", "Listen for two short beeps."},
+    {"Speaker / mic", "Hear two tones, speak for 2 s, then hear your voice."},
+    {"Buzzer", "Listen for two 650 ms beeps. Loudness is hardware-fixed."},
     {"AHT20", "Keep the sensor at room conditions."},
 };
 constexpr int count = sizeof(tests) / sizeof(tests[0]);
@@ -52,8 +54,23 @@ unsigned frames = 0;
 unsigned colorStep = 0;
 uint8_t buttonsDone = 0;
 checks::ButtonCycle buttonCycle;
+std::atomic<uint32_t> buttonReadPending{0};
+std::atomic<uint32_t> expanderInterrupts{0};
+std::atomic<uint32_t> bootInterrupts{0};
+static_assert(std::atomic<uint32_t>::is_always_lock_free);
+bool buttonInterruptsAttached = false;
 
 Test test() { return static_cast<Test>(selected); }
+
+void ARDUINO_ISR_ATTR signalExpanderChange() {
+    expanderInterrupts.fetch_add(1, std::memory_order_relaxed);
+    buttonReadPending.store(1, std::memory_order_relaxed);
+}
+
+void ARDUINO_ISR_ATTR signalBootChange() {
+    bootInterrupts.fetch_add(1, std::memory_order_relaxed);
+    buttonReadPending.store(1, std::memory_order_relaxed);
+}
 
 const char *tag(Verdict value) {
     switch (value) {
@@ -132,6 +149,20 @@ Rect action(int index, int total = 1) {
     return {margin + index * (width + 10), footer(), width, actionHeight};
 }
 
+Rect actionHit(int index, int total = 1) {
+    Rect hit = action(index, total);
+    // The calibrated bottom edge reaches y=621 while the visible buttons end at
+    // y=617. Extend only the outer edges, preserving dead zones between buttons.
+    hit.top -= 12;
+    hit.height = lcd.height() - hit.top;
+    if (index == 0) {
+        hit.width += hit.left;
+        hit.left = 0;
+    }
+    if (index == total - 1) hit.width = lcd.width() - hit.left;
+    return hit;
+}
+
 void label(int x, int y, const char *value, int size = 2, uint16_t color = textColor) {
     lcd.setTextSize(size);
     lcd.setTextColor(color);
@@ -174,9 +205,9 @@ void header(const char *title) {
 void drawOverview() {
     header("Factory results");
     char progress[40];
-    const int passed = passedCount();
-    snprintf(progress, sizeof(progress), passed == count ? "BOARD PASS  %d / %d" : "%d / %d passed", passed, count);
-    label(margin, 96, progress, 2, passed == count ? green : secondary);
+    const int completed = passedCount();
+    snprintf(progress, sizeof(progress), completed == count ? "BOARD PASS  %d / %d" : "%d / %d complete", completed, count);
+    label(margin, 96, progress, 2, completed == count ? green : secondary);
     for (int index = 0; index < count; ++index) {
         const int top = firstRow + index * rowHeight;
         lcd.fillRoundRect(margin, top, usableWidth(), rowHeight - 5, 6, tile);
@@ -185,7 +216,7 @@ void drawOverview() {
         const uint16_t color = verdict == Verdict::Pass ? green : verdict == Verdict::Fail ? red : secondary;
         label(lcd.width() - margin - 102, top + 13, tag(verdict), 2, color);
     }
-    if (passed < count) button(action(0, 2), "Run next", accent);
+    if (completed < count) button(action(0, 2), "Run next", accent);
     button(action(1, 2), "New board");
 }
 
@@ -240,9 +271,42 @@ void draw() {
     }
     lcd.flush();
 }
+
+void showMicWaveform(const int16_t *stereo, size_t frames, unsigned block, unsigned totalBlocks) {
+    constexpr int waveTop = 220;
+    constexpr int waveHeight = 240;
+    constexpr int waveCenter = waveTop + waveHeight / 2;
+    constexpr int fullScale = 4096;
+    if (block == 0) {
+        header("Microphone recording");
+        label(margin, 112, "Speak now - live input waveform", 2, secondary);
+        lcd.drawRect(margin, waveTop, usableWidth(), waveHeight, secondary);
+        lcd.drawFastHLine(margin, waveCenter, usableWidth(), tile);
+        label(margin, 486, "Recording 2 seconds, then replay at 8x", 2, secondary);
+        lcd.flush();
+    }
+    int16_t lowest = INT16_MAX;
+    int16_t highest = INT16_MIN;
+    for (size_t frame = 0; frame < frames; ++frame) {
+        lowest = min(lowest, min(stereo[2 * frame], stereo[2 * frame + 1]));
+        highest = max(highest, max(stereo[2 * frame], stereo[2 * frame + 1]));
+    }
+    const int x = margin + int(block * usableWidth() / totalBlocks);
+    const int upper = waveCenter - int(highest) * (waveHeight / 2 - 4) / fullScale;
+    const int lower = waveCenter - int(lowest) * (waveHeight / 2 - 4) / fullScale;
+    const int top = constrain(min(upper, lower), waveTop + 2, waveTop + waveHeight - 3);
+    const int bottom = constrain(max(upper, lower), waveTop + 2, waveTop + waveHeight - 3);
+    lcd.drawFastVLine(x, top, bottom - top + 1, green);
+    topboard::flushRect(x, waveTop, 1, waveHeight);
+}
 #endif
 
 void finish(Verdict verdict, checks::Outcome result) {
+    if (buttonInterruptsAttached) {
+        detachInterrupt(board::expanderInterrupt);
+        detachInterrupt(board::boot);
+        buttonInterruptsAttached = false;
+    }
     if (test() == Test::Rgb) {
         if (board::writeRgb(0)) {
             resultLedColor = 0;
@@ -330,18 +394,37 @@ void beginTest() {
 #endif
             break;
         case Test::Buttons: {
+            if (!board::configureButtons()) {
+                finish(Verdict::Fail, {false, "TCA9554 P6/P7 setup failed"});
+                break;
+            }
+            buttonReadPending.store(0, std::memory_order_relaxed);
+            expanderInterrupts.store(0, std::memory_order_relaxed);
+            bootInterrupts.store(0, std::memory_order_relaxed);
+            attachInterrupt(board::expanderInterrupt, signalExpanderChange, FALLING);
+            attachInterrupt(board::boot, signalBootChange, CHANGE);
+            buttonInterruptsAttached = true;
             uint8_t pressed;
-            if (!board::configureButtons() || !board::readButtons(pressed)) {
+            if (!board::readButtons(pressed)) {
                 finish(Verdict::Fail, {false, "TCA9554 P6/P7 read failed"});
                 break;
             }
             buttonCycle.reset(pressed, millis());
+            Serial0.printf("[BUTTONS] Initial pressed=0x%02X, EXIO_INT GPIO39=%d, BOOT GPIO61=%d\n",
+                           pressed, digitalRead(board::expanderInterrupt), digitalRead(board::boot));
+            Serial0.println("[BUTTONS] EXIO_INT falling + BOOT change interrupts; no periodic input polling");
 #if !NM_FACTORY_USE_LCD
             Serial0.println("[BUTTONS] 30 seconds. Press and release P6, P7 and BOOT. Enter skip if unavailable.");
 #endif
             break;
         }
-        case Test::Speaker: confirm(checks::speaker()); break;
+        case Test::Speaker:
+#if NM_FACTORY_USE_LCD
+            confirm(checks::speaker(showMicWaveform));
+#else
+            confirm(checks::speaker());
+#endif
+            break;
         case Test::Buzzer: confirm(checks::buzzer()); break;
         case Test::Aht20: automatic(checks::aht20()); break;
     }
@@ -368,17 +451,28 @@ void updateRgb(uint32_t now) {
 }
 
 void updateButtons(uint32_t now) {
-    if (int32_t(now - nextUpdate) < 0) return;
-    nextUpdate = now + 15;
-    uint8_t pressed;
-    if (!board::readButtons(pressed)) {
-        finish(Verdict::Fail, {false, "TCA9554 input read failed"});
-        return;
+    const bool signaled = buttonReadPending.exchange(0, std::memory_order_relaxed) != 0;
+    uint8_t done = buttonsDone;
+    if (signaled || buttonCycle.debounceDue(now)) {
+        uint8_t pressed;
+        if (!board::readButtons(pressed)) {
+            finish(Verdict::Fail, {false, "TCA9554 input read failed"});
+            return;
+        }
+        now = millis();
+        done = buttonCycle.update(pressed, now);
+        Serial0.printf("[BUTTONS] Sample pressed=0x%02X done=0x%02X EXIO_INT=%d IRQ exio=%lu boot=%lu\n",
+                       pressed, done, digitalRead(board::expanderInterrupt),
+                       static_cast<unsigned long>(expanderInterrupts.load(std::memory_order_relaxed)),
+                       static_cast<unsigned long>(bootInterrupts.load(std::memory_order_relaxed)));
     }
-    const uint8_t done = buttonCycle.update(pressed, now);
     if (done == 7) {
         finish(Verdict::Pass, {true, "All three buttons pressed and released"});
     } else if (now - started >= 30000) {
+        Serial0.printf("[BUTTONS] Timeout IRQ exio=%lu boot=%lu, EXIO_INT=%d\n",
+                       static_cast<unsigned long>(expanderInterrupts.load(std::memory_order_relaxed)),
+                       static_cast<unsigned long>(bootInterrupts.load(std::memory_order_relaxed)),
+                       digitalRead(board::expanderInterrupt));
         char detail[96];
         snprintf(detail, sizeof(detail), "Timed out. P6 %s, P7 %s, BOOT %s",
                  done & 1 ? "OK" : "WAIT", done & 2 ? "OK" : "WAIT", done & 4 ? "OK" : "WAIT");
@@ -397,10 +491,10 @@ void updateButtons(uint32_t now) {
 }
 
 void updateCamera() {
-#if NM_FACTORY_USE_LCD
-    const camera::Frame frame = camera::preview(pixels);
-#else
     uint32_t fingerprint = 0;
+#if NM_FACTORY_USE_LCD
+    const camera::Frame frame = camera::preview(pixels, &fingerprint);
+#else
     const camera::Frame frame = camera::preview(nullptr, &fingerprint);
 #endif
     const uint32_t now = millis();
@@ -411,10 +505,15 @@ void updateCamera() {
     if (frame != camera::Frame::Ready) return;
     lastFrameAt = now;
 #if NM_FACTORY_USE_LCD
-    if (frames < 3 && ++frames == 3) confirm(outcome);
-    lcd.draw16bitRGBBitmap((lcd.width() - camera::previewWidth) / 2, 253,
-                           pixels, camera::previewWidth, camera::previewHeight);
-    lcd.flush();
+    ++frames;
+    if (frames == 3) confirm(outcome);
+    if (frames <= 3 || frames % 60 == 0) {
+        Serial0.printf("[DVP] Preview frame %u checksum=%08lX\r\n", frames,
+                       static_cast<unsigned long>(fingerprint));
+    }
+    const int previewX = (lcd.width() - camera::previewWidth) / 2;
+    lcd.draw16bitRGBBitmap(previewX, 253, pixels, camera::previewWidth, camera::previewHeight);
+    topboard::flushRect(previewX, 253, camera::previewWidth, camera::previewHeight);
 #else
     Serial0.printf("[DVP] Frame %u/3 checksum=%08lX\r\n",
                    ++frames, static_cast<unsigned long>(fingerprint));
@@ -429,10 +528,13 @@ void updateTest() {
 }
 
 #if NM_FACTORY_USE_LCD
+bool scopeProbeActive = false;
+
 void selectTest(int index) {
     selected = index;
     screen = Screen::Test;
     stage = Stage::Ready;
+    Serial0.printf("[UI] SELECT %d/%d | %s\n", selected + 1, count, tests[selected].name);
     draw();
 }
 
@@ -442,13 +544,16 @@ void overview() {
 }
 
 void onTap(int x, int y) {
+    Serial0.printf("[UI] TAP x=%d y=%d screen=%s stage=%d test=%d\n", x, y,
+                   screen == Screen::Overview ? "overview" : "test",
+                   static_cast<int>(stage), selected + 1);
     if (screen == Screen::Overview) {
-        if (action(1, 2).contains(x, y)) {
+        if (actionHit(1, 2).contains(x, y)) {
             resetResults();
             draw();
-        } else if (action(0, 2).contains(x, y)) {
+        } else if (actionHit(0, 2).contains(x, y)) {
             for (int index = 0; index < count; ++index) {
-                if (verdicts[index] != Verdict::Pass) {
+                if (verdicts[index] == Verdict::Pending || verdicts[index] == Verdict::Fail) {
                     selectTest(index);
                     break;
                 }
@@ -458,21 +563,21 @@ void onTap(int x, int y) {
         }
     } else if (screen == Screen::Test) {
         if (stage == Stage::Ready) {
-            if (action(0, 2).contains(x, y)) overview();
-            else if (action(1, 2).contains(x, y)) beginTest();
+            if (actionHit(0, 2).contains(x, y)) overview();
+            else if (actionHit(1, 2).contains(x, y)) beginTest();
         } else if (stage == Stage::Active) {
-            if ((test() == Test::Buttons || test() == Test::Camera) && action(0).contains(x, y)) {
+            if ((test() == Test::Buttons || test() == Test::Camera) && actionHit(0).contains(x, y)) {
                 finish(Verdict::Fail, {false, "Test cancelled"});
             }
         } else {
-            if (action(1, 3).contains(x, y)) {
+            if (actionHit(1, 3).contains(x, y)) {
                 beginTest();
             } else if (stage == Stage::Confirm) {
-                if (action(0, 3).contains(x, y)) finish(Verdict::Fail, {false, "Operator marked as failed"});
-                else if (action(2, 3).contains(x, y)) finish(Verdict::Pass, {true, "Confirmed by operator"});
+                if (actionHit(0, 3).contains(x, y)) finish(Verdict::Fail, {false, "Operator marked as failed"});
+                else if (actionHit(2, 3).contains(x, y)) finish(Verdict::Pass, {true, "Confirmed by operator"});
             } else {
-                if (action(0, 3).contains(x, y)) overview();
-                else if (action(2, 3).contains(x, y)) {
+                if (actionHit(0, 3).contains(x, y)) overview();
+                else if (actionHit(2, 3).contains(x, y)) {
                     if (selected + 1 < count) selectTest(selected + 1);
                     else overview();
                 }
@@ -622,16 +727,20 @@ void setup() {
         return;
     }
     displayReady = topboard::beginDisplay();
-    if (!displayReady) {
-        Serial0.println("[BASE FACTORY] Display setup failed");
-        return;
-    }
+    if (!displayReady) Serial0.println("[BASE FACTORY] Display setup failed; touch diagnostics still available");
+    const bool touchReady = topboard::beginTouch();
+    if (!touchReady) Serial0.println("[BASE FACTORY] Fixture touch startup check failed");
+    if (!displayReady) return;
     lcd.setTextWrap(false);
-    if (!topboard::beginTouch()) {
-        Serial0.println("[BASE FACTORY] Fixture touch startup check failed");
+    pinMode(board::boot, INPUT_PULLUP);
+    if (touchReady && !topboard::calibrateTouch(digitalRead(board::boot) == LOW)) {
+        Serial0.println("[BASE FACTORY] Touch calibration incomplete; keeping the previous calibration");
     }
+    Serial0.println("[FACTORY] DVP camera live preview enabled on LCD fixture");
     updateResultLed();
     draw();
+    topboard::discardPendingTap();
+    Serial0.println("[BASE FACTORY] Factory overview ready; startup color diagnostics disabled");
 #else
     Serial0.println("\n[BASE FACTORY] NM-CYD-S31 / serial console");
     if (!board::beginBus()) {
@@ -649,12 +758,21 @@ void setup() {
 
 void loop() {
 #if NM_FACTORY_USE_LCD
-    if (displayReady) {
-        const bool rgbRunning = screen == Screen::Test && stage == Stage::Active && test() == Test::Rgb;
-        int16_t x, y;
-        if (!rgbRunning && topboard::tap(x, y)) onTap(x, y);
-        if (screen == Screen::Test) updateTest();
+    if (scopeProbeActive) {
+        topboard::updateScopeProbe();
+        delay(1);
+        return;
     }
+    for (unsigned budget = 16; budget && Serial0.available(); --budget) {
+        if (Serial0.read() == 's' && displayReady && screen == Screen::Overview) {
+            scopeProbeActive = topboard::beginScopeProbe();
+            if (scopeProbeActive) return;
+        }
+    }
+    const bool rgbRunning = screen == Screen::Test && stage == Stage::Active && test() == Test::Rgb;
+    int16_t x, y;
+    if (!rgbRunning && topboard::tap(x, y) && displayReady) onTap(x, y);
+    if (displayReady && screen == Screen::Test) updateTest();
 #else
     pollSerial();
     const Stage previousStage = stage;
@@ -663,5 +781,5 @@ void loop() {
     advanceSuite();
     if (previousStage != stage || wasRunningSuite != suiteRunning) showPromptIfReady();
 #endif
-    delay(12);
+    delay(1);
 }

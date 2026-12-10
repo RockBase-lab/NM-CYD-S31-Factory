@@ -8,9 +8,11 @@ struct Outcome {
     char detail[128];
 };
 
+using AudioWaveformCallback = void (*)(const int16_t *stereo, size_t frames, unsigned block, unsigned totalBlocks);
+
 Outcome battery();
 Outcome sdCard();
-Outcome speaker();
+Outcome speaker(AudioWaveformCallback waveform = nullptr);
 Outcome buzzer();
 Outcome aht20();
 
@@ -18,6 +20,7 @@ class ButtonCycle {
 public:
     void reset(uint8_t pressed, uint32_t now);
     uint8_t update(uint8_t pressed, uint32_t now);
+    bool debounceDue(uint32_t now) const;
 
 private:
     uint8_t candidate_ = 0;

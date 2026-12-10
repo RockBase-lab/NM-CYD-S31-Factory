@@ -31,8 +31,8 @@ This backlog records earlier bench results and the checks still needed. Log file
 - [ ] **CST820 四角验证与校正 / CST820 four-target touch validation**。此前串口读到触摸芯片 ID `0xB7`。当前固件使用原始坐标。点屏恢复后采集四角坐标，核对方向和范围，再决定校正参数。验收时四个目标全部命中，且能通过触摸提交色条判定。  
   Record corner coordinates, verify orientation and bounds, and calibrate as needed. Confirm all four targets and the color-bar verdict controls. [触摸读取 / Touch readout](src/topboards/lcd280.cpp) · [顶板测试 / Topboard test](src/topboard_test.cpp)
 
-- [ ] **OV5640 画面 / OV5640 image quality**。补充 OV5640 自动探测后，串口版已读到三帧 800 × 600 有效数据。LCD 工装恢复后，运行触屏底板环境的第 4 项，目视确认画面方向、颜色和运动表现。  
-  Check orientation, color, and motion in the touchscreen preview. `serial-ov5640-and-sd.log`
+- [ ] **OV5640 画面 / OV5640 image quality**。补充 OV5640 自动探测后，串口版已读到三帧 800 × 600 有效数据。新版 LCD 与 DVP 共用 GPIO47/53/55/56。使用与 DVP 引脚兼容的预览工装确认方向、颜色和运动表现。  
+  Check orientation, color, and motion with a preview fixture that leaves the DVP pins available. `serial-ov5640-and-sd.log`
 
 ## 整轮验收 / Full Station Runs
 

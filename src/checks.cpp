@@ -109,16 +109,18 @@ constexpr unsigned toneBlocks = 70;
 constexpr unsigned gapBlocks = 20;
 constexpr unsigned leadBlocks = 20;
 constexpr unsigned tailBlocks = 30;
-constexpr unsigned captureBlocks = leadBlocks + 2 * toneBlocks + gapBlocks + tailBlocks;
+constexpr unsigned playbackBlocks = leadBlocks + 2 * toneBlocks + gapBlocks + tailBlocks;
+constexpr unsigned microphoneBlocks = 400;  // 2 seconds at 240 frames per 5 ms block.
 constexpr uint8_t codecAudio[][2] = {
     {0x00, 0x1f}, {0x00, 0x00}, {0x44, 0x08}, {0x01, 0x30},
     {0x02, 0x00}, {0x03, 0x10}, {0x04, 0x10}, {0x05, 0x00},
     {0x0b, 0x00}, {0x0c, 0x00}, {0x10, 0x1f}, {0x11, 0x7f},
     {0x00, 0x80}, {0x01, 0x3f}, {0x07, 0x00}, {0x08, 0xff},
     {0x06, 0x03}, {0x09, 0x0c}, {0x0a, 0x0c}, {0x13, 0x10},
-    {0x1b, 0x0a}, {0x1c, 0x6a}, {0x44, 0x58}, {0x0e, 0x02},
-    {0x12, 0x00}, {0x0d, 0x01}, {0x14, 0x5a}, {0x15, 0x40},
-    {0x17, 0xc8}, {0x37, 0x08}, {0x45, 0x00}, {0x32, 0xa0}, {0x31, 0x00},
+    {0x1b, 0x0a}, {0x1c, 0x6a}, {0x44, 0x08}, {0x0e, 0x02},
+    {0x12, 0x00}, {0x0d, 0x01}, {0x14, 0x1a}, {0x15, 0x40},
+    {0x16, 0x02}, {0x17, 0xbf}, {0x37, 0x08}, {0x45, 0x00},
+    {0x32, 0xbf}, {0x31, 0x00},
 };
 constexpr uint8_t codecSleep[][2] = {
     {0x31, 0x20}, {0x32, 0x00}, {0x0e, 0xff}, {0x12, 0x02},
@@ -156,8 +158,9 @@ void makeTestAudio(unsigned block, int16_t *stereo) {
 }
 
 int findMicSlot(const int16_t *recording) {
-    constexpr size_t frames = captureBlocks * audioBlockFrames;
+    constexpr size_t frames = microphoneBlocks * audioBlockFrames;
     double energy[audioSlots] = {};
+    int32_t peak[audioSlots] = {};
     for (size_t slot = 0; slot < audioSlots; ++slot) {
         int64_t sum = 0;
         uint64_t squares = 0;
@@ -165,13 +168,14 @@ int findMicSlot(const int16_t *recording) {
             const int32_t sample = recording[frame * audioSlots + slot];
             sum += sample;
             squares += sample * sample;
+            peak[slot] = max(peak[slot], abs(sample));
         }
         const double mean = double(sum) / frames;
         energy[slot] = double(squares) / frames - mean * mean;
     }
-    Serial0.printf("[AUDIO] Captured %u ms | mic AC RMS left=%.1f right=%.1f\r\n",
+    Serial0.printf("[AUDIO] Captured %u ms | mic AC RMS left=%.1f right=%.1f, peak left=%ld right=%ld\r\n",
                    unsigned(frames * 1000 / sampleRate), sqrt(max(0.0, energy[0])),
-                   sqrt(max(0.0, energy[1])));
+                   sqrt(max(0.0, energy[1])), static_cast<long>(peak[0]), static_cast<long>(peak[1]));
     const int slot = energy[1] > energy[0] ? 1 : 0;
     return energy[slot] >= 64.0 ? slot : -1;
 }
@@ -276,15 +280,15 @@ Outcome aht20() {
     delay(20);
     uint8_t status;
     if (!waitAhtReady(status)) return {false, "AHT20 not ready after soft reset"};
-    Serial0.printf("[AHT20] Soft reset 0xBA, status=0x%02X, sample gap=%lu ms\r\n",
-                   status, static_cast<unsigned long>(sampleGapMs));
-    if ((status & 0x08) == 0) {
-        const uint8_t initialize[] = {0xbe, 0x08, 0x00};
-        if (!board::write(board::aht20, initialize, sizeof(initialize))) return {false, "AHT20 init failed"};
-        delay(20);
-        if (!waitAhtReady(status) || (status & 0x08) == 0) return {false, "AHT20 calibration not ready after init"};
-        Serial0.printf("[AHT20] Init 0xBE, status=0x%02X\r\n", status);
-    }
+    Serial0.printf("[AHT20] Address 0x%02X ACK; soft reset 0xBA status=0x%02X, sample gap=%lu ms\r\n",
+                   board::aht20, status, static_cast<unsigned long>(sampleGapMs));
+    // Reinitialize even when the calibration bit is already set. This rules out a
+    // stale status register when temperature works but the humidity field stays zero.
+    const uint8_t initialize[] = {0xbe, 0x08, 0x00};
+    if (!board::write(board::aht20, initialize, sizeof(initialize))) return {false, "AHT20 init 0xBE failed"};
+    delay(20);
+    if (!waitAhtReady(status) || (status & 0x08) == 0) return {false, "AHT20 calibration not ready after init"};
+    Serial0.printf("[AHT20] Forced init 0xBE 08 00, status=0x%02X\r\n", status);
     float temperatureSum = 0;
     float humiditySum = 0;
     Outcome result = {true, {}};
@@ -311,7 +315,10 @@ Outcome aht20() {
         Serial0.printf("[AHT20] humidityRaw=%05lX temperatureRaw=%05lX | %.3f %%RH / %.2f C\r\n",
                        static_cast<unsigned long>(humidityRaw), static_cast<unsigned long>(temperatureRaw),
                        humidity, temperature);
-        if (result.ok && (temperature < -10 || temperature > 60 || humidityRaw == 0 || humidityRaw == 0xfffff)) {
+        if (result.ok && humidityRaw == 0) {
+            result.ok = false;
+            snprintf(result.detail, sizeof(result.detail), "AHT20 humidity raw is zero; check sensor part (%.2f C)", temperature);
+        } else if (result.ok && (temperature < -10 || temperature > 60 || humidityRaw == 0xfffff)) {
             result.ok = false;
             snprintf(result.detail, sizeof(result.detail), "Sample %d out of range: %.2f C / %.3f %%RH",
                      sample + 1, temperature, humidity);
@@ -325,7 +332,7 @@ Outcome aht20() {
     return result;
 }
 
-Outcome speaker() {
+Outcome speaker(AudioWaveformCallback waveform) {
     if (!board::configureOutputs(board::amplifier, 0)) return {false, "Cannot mute amplifier (P1)"};
     Wire.beginTransmission(board::codec);
     const uint8_t probe = Wire.endTransmission();
@@ -361,7 +368,7 @@ Outcome speaker() {
     standard.gpio_cfg.din = GPIO_NUM_37;
 
     auto *recording = static_cast<int16_t *>(
-        heap_caps_malloc(captureBlocks * audioBlockBytes, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
+        heap_caps_malloc(microphoneBlocks * audioBlockBytes, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
     if (!recording) return {false, "Audio capture buffer unavailable. Check PSRAM."};
 
     bool txEnabled = false;
@@ -381,28 +388,57 @@ Outcome speaker() {
             }
             if (reg[0] == 0x00 && reg[1] == 0x1f) delay(20);
         }
+        uint8_t micMode, adcScale, adcVolume, dacVolume, loopback;
+        if (!board::read(board::codec, 0x14, &micMode, 1) ||
+            !board::read(board::codec, 0x16, &adcScale, 1) ||
+            !board::read(board::codec, 0x17, &adcVolume, 1) ||
+            !board::read(board::codec, 0x32, &dacVolume, 1) ||
+            !board::read(board::codec, 0x44, &loopback, 1)) {
+            return "ES8311 microphone configuration readback failed";
+        }
+        Serial0.printf("[ES8311] reg14=0x%02X analog MIC1 PGA=%u dB, reg16=0x%02X ADC scale=%u dB, reg44=0x%02X\r\n",
+                       micMode, unsigned((micMode & 0x0f) * 3), adcScale, unsigned((adcScale & 7) * 6), loopback);
+        Serial0.printf("[ES8311] reg17=0x%02X ADC volume=%.1f dB, reg32=0x%02X DAC volume=%.1f dB\r\n",
+                       adcVolume, adcVolume * 0.5f - 95.5f, dacVolume, dacVolume * 0.5f - 95.5f);
+        if ((micMode & 0x70) != 0x10) return "ES8311 is not in analog MIC1 mode";
+        if (loopback != 0x08) return "ES8311 DAC-to-ADC loopback is not disabled";
         if (!board::setOutputs(board::amplifier, board::amplifier)) return "Cannot enable amplifier";
         delay(45);
-        if (i2s_channel_enable(rx) != ESP_OK) return "Cannot start microphone RX";
-        rxEnabled = true;
         int16_t stereo[audioBlockSamples];
-        Serial0.println("[AUDIO] Playing 600 Hz and 1200 Hz while recording the onboard microphone");
-        for (unsigned block = 0; block < captureBlocks; ++block) {
+        Serial0.println("[AUDIO] Playing 600 Hz and 1200 Hz; microphone recording starts afterwards");
+        for (unsigned block = 0; block < playbackBlocks; ++block) {
             makeTestAudio(block, stereo);
             if (!transferAudio(tx, stereo, false)) return "Test tone playback failed";
-            if (!transferAudio(rx, recording + block * audioBlockSamples, true)) return "Microphone capture incomplete";
+        }
+        delay(200);
+        Serial0.printf("[AUDIO] Recording onboard microphone for %u ms: speak or tap the microphone now\r\n",
+                       unsigned(microphoneBlocks * audioBlockFrames * 1000 / sampleRate));
+        if (i2s_channel_enable(rx) != ESP_OK) return "Cannot start microphone RX";
+        rxEnabled = true;
+        for (unsigned block = 0; block < microphoneBlocks; ++block) {
+            memset(stereo, 0, sizeof(stereo));
+            if (!transferAudio(tx, stereo, false)) return "Silent playback during capture failed";
+            int16_t *captured = recording + block * audioBlockSamples;
+            if (!transferAudio(rx, captured, true)) return "Microphone capture incomplete";
+            if (waveform) waveform(captured, audioBlockFrames, block, microphoneBlocks);
         }
         const esp_err_t rxStopped = i2s_channel_disable(rx);
         if (rxStopped != ESP_OK) return "Cannot stop microphone RX";
         rxEnabled = false;
         const int slot = findMicSlot(recording);
         if (slot < 0) return "Microphone capture has no usable signal";
-        Serial0.println("[AUDIO] Replaying the captured microphone audio");
+        constexpr int32_t replayGain = 8;
+        constexpr int32_t replayLimit = 12000;
+        Serial0.printf("[AUDIO] Replaying separate microphone audio with %ldx gain, peak limit %ld\r\n",
+                       static_cast<long>(replayGain), static_cast<long>(replayLimit));
         delay(350);
-        for (unsigned block = 0; block < captureBlocks; ++block) {
+        for (unsigned block = 0; block < microphoneBlocks; ++block) {
             const int16_t *source = recording + block * audioBlockSamples;
             for (size_t frame = 0; frame < audioBlockFrames; ++frame) {
-                stereo[2 * frame] = stereo[2 * frame + 1] = source[2 * frame + slot];
+                const int32_t amplified = int32_t(source[2 * frame + slot]) * replayGain;
+                const int16_t replay = amplified > replayLimit ? replayLimit :
+                                       amplified < -replayLimit ? -replayLimit : amplified;
+                stereo[2 * frame] = stereo[2 * frame + 1] = replay;
             }
             if (!transferAudio(tx, stereo, false)) return "Recorded audio playback failed";
         }
@@ -432,19 +468,20 @@ Outcome speaker() {
         snprintf(result.detail, sizeof(result.detail), "%s", error);
         return result;
     }
-    return {true, "Confirm both the original and the microphone replay"};
+    return {true, "Confirm tones and your voice in the microphone replay"};
 }
 
 Outcome buzzer() {
     if (!board::configureOutputs(board::buzzer, 0)) return {false, "TCA9554 P5 setup failed"};
+    Serial0.println("[BUZZER] EXIO5 active-high: two 650 ms beeps; loudness is set by the buzzer hardware");
     for (int pulse = 0; pulse < 2; ++pulse) {
         const bool on = board::setOutputs(board::buzzer, board::buzzer);
-        if (on) delay(260);
+        if (on) delay(650);
         if (!board::setOutputs(board::buzzer, 0)) return {false, "Buzzer off failed"};
         if (!on) return {false, "Buzzer on failed"};
-        if (pulse == 0) delay(180);
+        if (pulse == 0) delay(250);
     }
-    return {true, "Confirm two buzzer beeps"};
+    return {true, "Confirm two 650 ms buzzer beeps"};
 }
 
 void ButtonCycle::reset(uint8_t pressed, uint32_t now) {
@@ -454,12 +491,16 @@ void ButtonCycle::reset(uint8_t pressed, uint32_t now) {
     changedAt_ = now;
 }
 
+bool ButtonCycle::debounceDue(uint32_t now) const {
+    return candidate_ != stable_ && now - changedAt_ >= 30;
+}
+
 uint8_t ButtonCycle::update(uint8_t pressed, uint32_t now) {
     if (candidate_ != pressed) {
         candidate_ = pressed;
         changedAt_ = now;
     }
-    if (candidate_ == stable_ || now - changedAt_ < 30) return done_;
+    if (!debounceDue(now)) return done_;
     const uint8_t released = stable_ & ~candidate_;
     const uint8_t pushed = candidate_ & ~stable_;
     done_ |= down_ & released;

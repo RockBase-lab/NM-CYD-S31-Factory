@@ -241,9 +241,12 @@ Frame preview(uint16_t *pixels, uint32_t *fingerprint) {
     if (valid && pixels) {
         const auto *source = buffers[frame.index].data;
         for (int row = 0; row < previewHeight; ++row) {
-            const auto *line = source + (row * format.height / previewHeight) * format.bytesperline;
+            // The camera is mounted opposite to the LCD orientation: rotate 180 degrees
+            // by sampling both source axes in reverse, without changing the raw stream.
+            const int sourceRow = previewHeight - 1 - row;
+            const auto *line = source + (sourceRow * format.height / previewHeight) * format.bytesperline;
             for (int column = 0; column < previewWidth; ++column) {
-                const unsigned pixel = column * format.width / previewWidth;
+                const unsigned pixel = (previewWidth - 1 - column) * format.width / previewWidth;
                 const auto *pair = line + (pixel & ~1U) * 2;
                 uint16_t rgb;
                 if (format.pixelformat == V4L2_PIX_FMT_YUYV) {

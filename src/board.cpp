@@ -20,9 +20,16 @@ bool update(uint8_t reg, uint8_t mask, uint8_t levels) {
 }
 
 bool beginBus() {
-    pinMode(expanderInterrupt, INPUT);
+    // TCA9554 INT is an open-drain, active-low output.
+    pinMode(expanderInterrupt, INPUT_PULLUP);
     Wire.setTimeOut(30);
-    return Wire.begin(sda, scl, i2cSpeed);
+    const bool started = Wire.begin(sda, scl, i2cSpeed);
+    if (started) {
+        // A power-on Input Port read releases any stale INT before other tests run.
+        uint8_t inputs;
+        read(expander, inputReg, &inputs, 1);
+    }
+    return started;
 }
 
 bool read(uint8_t address, uint8_t *data, size_t length) {
@@ -57,11 +64,20 @@ bool setOutputs(uint8_t mask, uint8_t levels) {
 
 bool configureButtons() {
     pinMode(boot, INPUT_PULLUP);
-    return update(directionReg, sideButtons, sideButtons) && update(polarityReg, sideButtons, 0);
+    if (!update(directionReg, sideButtons, sideButtons) || !update(polarityReg, sideButtons, 0)) return false;
+    uint8_t inputs, directions, polarity;
+    if (!read(expander, inputReg, &inputs, 1) || !read(expander, directionReg, &directions, 1) ||
+        !read(expander, polarityReg, &polarity, 1)) return false;
+    Serial0.printf("[TCA9554] input=0x%02X direction=0x%02X polarity=0x%02X | raw P6=%d P7=%d (0=pressed), INT GPIO%d=%d\r\n",
+                   inputs, directions, polarity, (inputs >> 6) & 1, (inputs >> 7) & 1,
+                   expanderInterrupt, digitalRead(expanderInterrupt));
+    return (directions & sideButtons) == sideButtons && (polarity & sideButtons) == 0;
 }
 
 bool readButtons(uint8_t &pressed) {
     uint8_t inputs;
+    // The Input Port read ACK also clears EXIO_INT. main logs GPIO39 after this
+    // read, so every interrupt-driven sample verifies that INT returned high.
     if (!read(expander, inputReg, &inputs, 1)) return false;
     pressed = ((~inputs & sideButtons) >> 6) | (digitalRead(boot) == LOW ? 4 : 0);
     return true;
