@@ -1,4 +1,5 @@
 #include "industry.h"
+#include "fieldbus.h"
 #include "pins.h"
 
 #include <Arduino_GFX_Library.h>
@@ -54,8 +55,8 @@ checks::Outcome lastOutcome{};
 const char *const titles[] = {"Gigabit Ethernet", "LCD", "FT6336 touch", "USB Host", "CAN", "RS485", "GPIO3 relay"};
 const char *const instructions[] = {
     "Connect to the Gigabit switch. Start the PC fixture service on the same subnet.",
-    "", "", "Insert a High-Speed FAT32 USB drive.", "Start the CAN peer at 500 kbit/s.",
-    "Start the RS485 peer at 9600 8N1.", "Disconnect loads. Measure U11 COM-NO continuity.",
+    "", "", "Insert a High-Speed FAT32 USB drive.", "Connect the CAN fixture at 500 kbit/s.",
+    "Connect the RS485 fixture at 9600 8N1.", "Disconnect loads. Measure U11 COM-NO continuity.",
 };
 static_assert(sizeof(titles) / sizeof(titles[0]) == count && sizeof(instructions) / sizeof(instructions[0]) == count);
 
@@ -231,16 +232,20 @@ void printOutcome(const char *name, const char *verdict, const checks::Outcome &
     }
 }
 
+bool confirmFieldbus() {
+    if (!fieldbusReady) {
+        fieldbusReady = confirm("Verify CAN and RS485 RX paths are 3.3 V-safe.", "Ready", "Skip");
+    }
+    return fieldbusReady;
+}
+
 void run(Test &test) {
     selected = static_cast<int>(&test - tests);
-    if (!fieldbusReady && (test.run == industry::can || test.run == industry::rs485)) {
-        fieldbusReady = confirm("Verify CAN and RS485 RX paths are 3.3 V-safe.", "Ready", "Skip");
-        if (!fieldbusReady) {
-            test.result = Verdict::Skip;
-            lastOutcome = {false, "Check both RX paths before testing."};
-            printOutcome(test.name, "SKIP", lastOutcome);
-            return;
-        }
+    if ((test.run == industry::can || test.run == industry::rs485) && !confirmFieldbus()) {
+        test.result = Verdict::Skip;
+        lastOutcome = {false, "Check both RX paths before testing."};
+        printOutcome(test.name, "SKIP", lastOutcome);
+        return;
     }
     Serial0.printf("[%s] RUNNING\r\n", test.name);
     industry::progress(instructions[selected]);
@@ -331,6 +336,7 @@ void help() {
     Serial0.println("help | list | new | run all | run eth | run lcd | run touch | run usb | run can | run rs485 | run relay");
     Serial0.println("run eth 10 | run eth 100 | run eth 1000  PHY speed diagnostics (Mb/s)");
     Serial0.println("lcd bars  Hold the direct-SPI color pattern; run lcd to resume the panel check");
+    Serial0.println("run can echo | run rs485 echo  Single exchange with the PC adapter");
     Serial0.println("fieldbus ready  Acknowledge 3.3 V-safe RX paths on GPIO44 and GPIO42 for this board");
 }
 
@@ -379,6 +385,16 @@ void command(const char *line) {
     } else if (strcmp(line, "fieldbus ready") == 0) {
         fieldbusReady = true;
         Serial0.println("CAN and RS485 tests enabled for this board.");
+    } else if (strcmp(line, "run can echo") == 0 || strcmp(line, "run rs485 echo") == 0) {
+        const bool can = strcmp(line, "run can echo") == 0;
+        const char *name = can ? "can" : "rs485";
+        if (confirmFieldbus()) {
+            const auto outcome = can ? industry::canEcho() : industry::rs485Echo();
+            printOutcome(name, outcome.ok ? "ECHO PASS" : "ECHO FAIL", outcome);
+        } else {
+            Serial0.printf("[%s] ECHO SKIP\r\n", name);
+        }
+        menu();
     } else if (strcmp(line, "run all") == 0) {
         runAll(false);
     } else {
@@ -401,6 +417,7 @@ void industry::progress(const char *message) {
 }
 
 void setup() {
+    industry::fieldbus::Rs485::setReceiveIdle();
     // Preload the released level before enabling the active-low optocoupler output.
     gpio_set_level(static_cast<gpio_num_t>(industry::pins::relayControl), HIGH);
     pinMode(industry::pins::relayControl, OUTPUT_OPEN_DRAIN);

@@ -1,4 +1,5 @@
 #include "industry.h"
+#include "fieldbus.h"
 #include "pins.h"
 
 #include <ETH.h>
@@ -564,7 +565,7 @@ checks::Outcome ethernet() {
     return ethernetAtSpeed(0);
 }
 
-checks::Outcome can() {
+checks::Outcome canEcho() {
     // The SDK retains frame pointers until TX completes. Keep storage valid through disable/delete.
     static CanExchange exchange;
     static twai_node_handle_t node = nullptr;
@@ -624,9 +625,12 @@ checks::Outcome can() {
     return outcome;
 }
 
-checks::Outcome rs485() {
+checks::Outcome rs485Echo() {
     Serial1.begin(rs485Baud, SERIAL_8N1, pins::rs485Rx, pins::rs485Tx);
-    if (!Serial1) return {false, "RS485 UART setup failed"};
+    if (!Serial1) {
+        fieldbus::Rs485::setReceiveIdle();
+        return {false, "RS485 UART setup failed"};
+    }
     // Q3 implements bit-level direction control. No RTS or DE GPIO is used.
     char request[20];
     char expected[20];
@@ -664,6 +668,7 @@ checks::Outcome rs485() {
         }
     }
     Serial1.end();
+    fieldbus::Rs485::setReceiveIdle();
     return outcome;
 }
 }

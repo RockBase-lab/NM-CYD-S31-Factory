@@ -18,7 +18,7 @@
 | CAN / RS485 公共地 | — | GND | U4.1 |
 | 继电器 K1 | 38 | GPIO3，底板网络 `LCD_R3`，低有效 | `RELAY_CTL` 经 U10 光耦和 Q1 驱动 5 V 线圈。U11.1 COM、U11.2 NO、U11.3 NC |
 
-上电前检查实物的两条接收路径。CAN 图注称 5 V RX 链路应 DNP，器件旁实际标号为 **R59**，图注写作 **R39**。以 **U8 RXD → GPIO44** 的网络核对，装上安全的逻辑电平转换后才能做双向测试。RS485 图中 **U9 RO → R57 → GPIO42** 直连，U9 使用 5 V，需核实 RO 高电平并在需要时加电平转换。RS485 的 Q3 用 TX 电平控制 DE/RE，固件无需分配 RTS。图中 R60、R62 各提供 120 Ω 终端。先保持 SW8 开路，并用实物测量确认终端接法。CAN 和 RS485 分别接入同一工位的已知正常对端及信号地。
+上电前检查实物的两条接收路径。CAN 图注称 5 V RX 链路应 DNP，器件旁实际标号为 **R59**，图注写作 **R39**。以 **U8 RXD → GPIO44** 的网络核对，装上安全的逻辑电平转换后才能做双向测试。RS485 图中 **U9 RO → R57 → GPIO42** 直连，U9 使用 5 V，需核实 RO 高电平并在需要时加电平转换。RS485 的 Q3 用 TX 电平控制 DE/RE，固件无需分配 RTS。图中 R60、R62 各提供 120 Ω 终端，具体接法以实物为准。两块工控板点对点做 CAN 产测时，两端的 CAN 120 Ω 终端拨码均置 ON；断电后在 CAN_H 与 CAN_L 之间应测到约 60 Ω。CAN 和 RS485 分别接入同一工位的已知正常对端及信号地。
 
 底板与工控板 USB-A 共用原生 USB 数据线。工位通过 **CH340C 的 UART0** 操作，USB 外设只插工控板 USB-A。接入外设前可在工控板 USB-A 测量 5 V VBUS。
 
@@ -45,9 +45,27 @@ pio device monitor -e nm-cyd-s31-industry-factory --port COM3
 | `run eth` | 板卡从 DHCP 获取 IPv4 地址后自动发现同网段 PC。要求 1000 Mb/s 全双工，TCP 双向各传送并校验 2 MiB，并执行双向 UDP 测速。屏幕和串口报告 TCP、UDP 的 TX/RX 吞吐。 |
 | `run lcd` / `run touch` | 重跑 240×320 ST7789 和 FT6336 联合检查。FT6336 芯片 ID 寄存器 `0xA3` 应返回 `0x64`，有效单指点按必须产生 GPIO38 下降沿。 |
 | `run usb` | 将一只已格式化为 FAT32 的 USB 2.0 High-Speed U 盘直接插入工控板 USB-A。15 秒内检测到 MSC 设备后，挂载现有卷、写入并同步 1 MiB 临时文件、关闭后重新打开逐字节校验，再删除临时文件并卸载。屏幕和串口均显示 VID/PID、协商速度、读写量、平均读写速度和结果。 |
-| `run can` | 对端先监听 Classical CAN 500 kbit/s，ACK 标准数据帧 `0x531`，用标准帧 `0x532` 回送相同四字节。Linux 对端可执行 `python3 scripts/industry_peer.py can can0`，接口应已按 500 kbit/s 启用且能发送 ACK。 |
-| `run rs485` | 对端先监听 9600、8N1，收到 `REQ <8位十六进制值>\n` 后回复 `ACK <同一值>\n`。用自动方向控制 USB–RS485 适配器，安装 pyserial 后执行 `python scripts/industry_peer.py rs485 COM7`。用实际适配器端口替换 COM7。 |
+| `run can` | 使用工控工装运行双向测试。Classical CAN 500 kbit/s，标准帧 `0x533` 请求、`0x534` 应答。 |
+| `run rs485` | 使用工控工装运行双向测试。9600、8N1，两线半双工，应用帧带 CRC-16。 |
 | `run relay` | 观察 COM–NO 先断开，再闭合 5 秒，最后断开。点 **Pass** 或 **Fail**，也可从 UART0 输入 `p` 或 `f`。超时记为失败。等待判定时线圈已释放。 |
+
+### 常驻 CAN / RS485 工装
+
+将工装环境 `nm-cyd-s31-industry-fixture` 烧录到已校正的工控板，将 `nm-cyd-s31-industry-factory` 烧录到被测板。工装上电后使用直连 SPI 的 ST7789 显示 CAN 和 RS485 状态，无需触摸确认。两条总线分别显示 `WAIT START`、`START ACK` 或 `START TX ERR`、`RUNNING`、`DONE` 或 `TIMEOUT`，以及会话号、已校验帧数、位错误和发送失败数。CAN 区还显示 TEC、REC、ACK 错误数。`DONE` 表示工装已处理报告请求，产测判定看被测板。工装 UART0（115200、8N1）输出 `READY`、会话号和测试统计。
+
+```powershell
+pio run -e nm-cyd-s31-industry-fixture
+pio run -e nm-cyd-s31-industry-fixture -t upload --upload-port COM7
+pio run -e nm-cyd-s31-industry-factory -t upload --upload-port COM3
+```
+
+断电时将两板 U4 的 CAN_H、CAN_L、RS485 A、B 和信号地逐一同名相接，核对两端 RX 电平和终端电阻。上电后确认被测板屏幕和触摸，确认两条 RX 电平后从屏幕选择 CAN 或 RS485，或从被测板 UART0 输入 `fieldbus ready` 后运行 `run can`、`run rs485`。两项也包含在 `run all` 中。工装界面保持 `WAIT START` 时，查看 CAN RX 计数并核对被测板串口的 `CAN ACK`、`ACK_errors`、`TEC` 和 `REC`；工装显示 `START TX ERR` 表示已收到 START，但应答发送失败。
+
+RS485 测试中被测板是主机，工装是从机；主机主动发 START，从机只对收到的有效请求应答。两板直连时，RS485 终端独立使用 SW8 第 2 位（CAN 是第 1 位），在两个总线端点分别启用。端子按 U4.5 A、U4.4 B、U4.1 GND 对接。工装屏幕的 `RX ... TXrx ...` 显示累计收到的原始字节及发送完成时已进入 UART 接收缓冲的字节。握手失败时对照两端串口的 `bytes`、`during_tx`、`valid`、`opposite`（通过 CRC 的反方向帧，可能是本机回读）和 `CRC/incomplete`。工装 RX 字节数始终为零时，先检查主机 GPIO40、U9 的 DI/DE 和 A/B 是否有波形，再检查工装 U9 的 RO 到 GPIO42。工装显示 `START ACK` 时，从机 UART 已写出应答，结合主机 RX 字节和错误计数检查回程。
+
+每条总线独立发送 START 并建立会话，随后交换 256 组带序号的已知 32 位数据，最后读取工装统计。每组数据发送一次。屏幕显示往返成功率、超时、载荷错误和两端线路统计，串口同时显示两方向的载荷错误位数及实际比较位数。初始合格条件为 256/256 组双向匹配、收齐工装统计且发送失败、载荷错误和线路错误均为零。CAN 线路错误计数包含 TWAI 报错和本机接收队列溢出。RS485 计数包含已识别帧的 CRC 错误和不完整帧。被控制器或 CRC 丢弃的内容无法逐位比较，通常表现为超时，所以显示的载荷误码率只针对实际比较的位。
+
+使用原来的 PC 适配器时，在被测板串口执行 `run can echo` 或 `run rs485 echo`。PC 端仍用 `python scripts/industry_peer.py can can0`（Linux SocketCAN，500 kbit/s）或 `python scripts/industry_peer.py rs485 COM7`（自动方向控制的 USB–RS485，需安装 pyserial）。单次回显供排障使用。
 
 ### 常驻以太网工装
 

@@ -14,4 +14,6 @@ void progress(const char *text);
 checks::Outcome usb();
 checks::Outcome can();
 checks::Outcome rs485();
+checks::Outcome canEcho();
+checks::Outcome rs485Echo();
 }
