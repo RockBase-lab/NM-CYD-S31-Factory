@@ -5,7 +5,7 @@
 namespace checks {
 struct Outcome {
     bool ok;
-    char detail[128];
+    char detail[192];
 };
 
 using AudioWaveformCallback = void (*)(const int16_t *stereo, size_t frames, unsigned block, unsigned totalBlocks);

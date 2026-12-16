@@ -11,6 +11,7 @@ This PlatformIO project tests the NM-CYD-S31 baseboard and the LCD-280-Module at
 | `nm-cyd-s31-base-factory` (default) | NM-CYD-S31 baseboard | CH340C serial console. An LCD is optional. |
 | `nm-cyd-s31-base-factory-lcd` | NM-CYD-S31 baseboard | Known-good LCD-280-Module used as the touchscreen fixture. |
 | `lcd280-module-factory` | LCD-280-Module topboard | Known-good NM-CYD-S31 baseboard used as the driver fixture. |
+| `nm-cyd-s31-industry-factory` | NM-CYD-S31 Industry v0.1 | UART0 console for Gigabit Ethernet, ST7789 LCD, FT6336 I²C touch, USB Host, CAN, RS485, and the GPIO3 relay. [Wiring and factory test](docs/industry-v0.1.md) |
 
 The two baseboard environments set `NM_FACTORY_USE_LCD` to `0` for serial or `1` for touch. The serial build skips LCD and CST820 initialization and leaves the backlight off except while EXIO4 is needed for battery sampling.
 

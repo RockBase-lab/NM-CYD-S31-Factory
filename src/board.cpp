@@ -11,11 +11,11 @@ constexpr uint8_t outputReg = 0x01;
 constexpr uint8_t polarityReg = 0x02;
 constexpr uint8_t directionReg = 0x03;
 
-bool update(uint8_t reg, uint8_t mask, uint8_t levels) {
+bool update(uint8_t reg, uint8_t mask, uint8_t levels, uint8_t address = expander) {
     uint8_t current;
-    if (!read(expander, reg, &current, 1)) return false;
+    if (!read(address, reg, &current, 1)) return false;
     const uint8_t next = (current & ~mask) | (levels & mask);
-    return current == next || writeRegister(expander, reg, next);
+    return current == next || writeRegister(address, reg, next);
 }
 }
 
@@ -54,12 +54,12 @@ bool writeRegister(uint8_t address, uint8_t reg, uint8_t value) {
     return write(address, bytes, sizeof(bytes));
 }
 
-bool configureOutputs(uint8_t mask, uint8_t levels) {
-    return setOutputs(mask, levels) && update(directionReg, mask, 0);
+bool configureOutputs(uint8_t mask, uint8_t levels, uint8_t address) {
+    return setOutputs(mask, levels, address) && update(directionReg, mask, 0, address);
 }
 
-bool setOutputs(uint8_t mask, uint8_t levels) {
-    return update(outputReg, mask, levels);
+bool setOutputs(uint8_t mask, uint8_t levels, uint8_t address) {
+    return update(outputReg, mask, levels, address);
 }
 
 bool configureButtons() {

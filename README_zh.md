@@ -11,6 +11,7 @@
 | `nm-cyd-s31-base-factory`（默认） | NM-CYD-S31 底板 | 通过 CH340C 串口操作，可拆下 LCD。 |
 | `nm-cyd-s31-base-factory-lcd` | NM-CYD-S31 底板 | 使用已知正常的 LCD-280-Module 作为触屏工装。 |
 | `lcd280-module-factory` | LCD-280-Module 顶板 | 使用已知正常的 NM-CYD-S31 底板作为驱动工装。 |
+| `nm-cyd-s31-industry-factory` | NM-CYD-S31 工控板 v0.1 | 通过 UART0 操作，覆盖千兆以太网、ST7789、FT6336 I²C 电容触摸、USB Host、CAN、RS485 和 GPIO3 继电器。[工控板接线与测试](docs/industry-v0.1.md) |
 
 底板环境用 `NM_FACTORY_USE_LCD` 选择交互方式，`0` 为串口，`1` 为触屏。串口版跳过 LCD 和 CST820 初始化，背光默认关闭，电池采样期间临时拉高 EXIO4。
 
